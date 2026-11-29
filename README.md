@@ -1,4 +1,6 @@
-# Filesystem-XFS
+# Filesystem-XFS5
+
+> **Current repository boundary — XFS version 5.** The intended independent provider owns the CRC-enabled v5 on-disk metadata format, including native geometry and supported v5 feature combinations. Non-CRC version 4 belongs to [Filesystem-XFS4](https://github.com/Infiltrator-Projects/Filesystem-XFS4). The existing native source still contains combined v4/v5 recognition and reader logic with legacy `xfs` / `XFS.so` identity. Code, package, provider identity and consumer integration separation remain outstanding; the combined implementation and earlier qualification records do not establish completion of an independent v5 provider. References below to v4 and old artifact names are retained as source history and comparative format guidance.
 
 ## 1. Purpose and format scope
 
