@@ -98,20 +98,8 @@ def inspect(module):
     if exports != {ABI}:
         raise RuntimeError(f"{NAME} must export only {ABI}, found {sorted(exports)}")
     dependencies(module)
-    with tempfile.TemporaryDirectory(prefix="xfs-embedded-") as scratch:
-        firmware = Path(scratch) / "XFS.elf"
-        run(["objcopy", "--dump-section", ".infiltrator_boot=" + str(firmware),
-             module, Path(scratch) / "carrier"])
-        if not firmware.is_file():
-            raise RuntimeError("Missing XFS firmware ELF")
-        run(["sh", ROOT / "tests/check_v2_exports.sh", firmware])
-        imports = subprocess.check_output(["nm", "-Du", firmware], text=True)
-        dynamic = subprocess.check_output(["readelf", "-dW", firmware], text=True)
-        relocations = subprocess.check_output(["readelf", "-rW", firmware], text=True)
-        if imports.strip() or "(NEEDED)" in dynamic or any(
-            kind != "R_X86_64_RELATIVE" for kind in re.findall(r"R_X86_64_\w+", relocations)
-        ):
-            raise RuntimeError("XFS firmware has external dependencies or unsupported relocations")
+    run(["bash", ROOT / "tests/check-single-driver.sh", module])
+
 
 def test(module, workspace=None):
     # Build qualification is profile-specific; recheck the packaged bytes here.

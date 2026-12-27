@@ -19,26 +19,7 @@ FetchContent_MakeAvailable(infiltratr_common)
 set_property(DIRECTORY "${infiltratr_common_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/version.h" "#define LD_VERSION \"${PROJECT_VERSION}\"\n")
 
-# Compile the same on-disk code in the hosted provider and the import-free
-# firmware ELF. The packaged carrier embeds the exact output of the child build.
-set(XFS_FIRMWARE_ELF "${CMAKE_CURRENT_BINARY_DIR}/firmware/XFS.so")
-add_custom_command(OUTPUT "${XFS_FIRMWARE_ELF}"
- COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/module/firmware"
-   -B "${CMAKE_CURRENT_BINARY_DIR}/firmware" -DCMAKE_BUILD_TYPE=Release
-   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCOMMON_INCLUDE_DIR=${infiltratr_common_SOURCE_DIR}/include"
- COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_CURRENT_BINARY_DIR}/firmware"
- DEPENDS module/firmware/CMakeLists.txt module/firmware/runtime.c module/xfs_v2_probe.c
-   native/xfs_disk.c native/xfs_disk.h native/xfs_reader.c native/xfs_reader.h
-   "${infiltratr_common_SOURCE_DIR}/include/infiltratr/filesystem_module_v2.h"
-   "${infiltratr_common_SOURCE_DIR}/include/infiltratr/filesystem_ro_sessions_v2.h"
- VERBATIM)
-add_custom_target(xfs-firmware DEPENDS "${XFS_FIRMWARE_ELF}")
 add_library(xfs-driver SHARED native/xfs_disk.c native/xfs_reader.c module/xfs_v2_probe.c)
-add_dependencies(xfs-driver xfs-firmware)
-set_property(TARGET xfs-driver APPEND PROPERTY LINK_DEPENDS "${XFS_FIRMWARE_ELF}")
-add_custom_command(TARGET xfs-driver POST_BUILD
- COMMAND "${CMAKE_OBJCOPY}" --add-section ".infiltrator_boot=${XFS_FIRMWARE_ELF}"
-   --set-section-flags .infiltrator_boot=readonly "$<TARGET_FILE:xfs-driver>" VERBATIM)
 set_target_properties(xfs-driver PROPERTIES
  PREFIX "" OUTPUT_NAME "XFS" SUFFIX ".so" C_VISIBILITY_PRESET hidden)
 target_compile_definitions(xfs-driver PRIVATE _GNU_SOURCE _FILE_OFFSET_BITS=64)
@@ -51,7 +32,19 @@ target_include_directories(xfs-driver PRIVATE
  "${CMAKE_CURRENT_SOURCE_DIR}/native"
  "${CMAKE_CURRENT_SOURCE_DIR}/compat"
  "${infiltratr_common_SOURCE_DIR}/include")
-target_link_libraries(xfs-driver PRIVATE InfiltratrCommon::Common)
+# One standalone Common V2 ELF. Boot supplies a read-only host at run time.
+target_sources(xfs-driver PRIVATE module/standalone.c)
+set_source_files_properties(module/standalone.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+set_target_properties(xfs-driver PROPERTIES NO_SONAME TRUE)
+target_include_directories(xfs-driver PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
+target_compile_options(xfs-driver PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+target_link_options(xfs-driver PRIVATE
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+  -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
+add_custom_command(TARGET xfs-driver POST_BUILD
+  COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:xfs-driver>"
+  VERBATIM)
 
 if(BUILD_TESTING)
  # Preserve original native mutation/metadata and fixture tests. Do not
@@ -98,7 +91,7 @@ if(BUILD_TESTING)
  target_link_libraries(xfs-namespace-media PRIVATE ${CMAKE_DL_LIBS})
  add_test(NAME xfs-real-namespace-media
    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/namespace-media.sh"
-     "$<TARGET_FILE:xfs-namespace-media>" "$<TARGET_FILE:xfs-driver>" "${XFS_FIRMWARE_ELF}")
+     "$<TARGET_FILE:xfs-namespace-media>" "$<TARGET_FILE:xfs-driver>" "$<TARGET_FILE:xfs-driver>")
  add_executable(xfs-superblock-media tests/test_superblock_media.c)
  target_include_directories(xfs-superblock-media PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
  target_compile_options(xfs-superblock-media PRIVATE -Wall -Wextra -Wpedantic -Werror)

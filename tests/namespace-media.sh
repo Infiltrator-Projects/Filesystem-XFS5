@@ -26,7 +26,7 @@ printf 'XFS sample file\n' > source/boot/inline
     done
     printf '$\n$\n'
 } > proto
-objcopy --dump-section .infiltrator_boot=reader.so "$carrier" carrier-copy.so
+cp -- "$carrier" "reader.so"
 if [[ -n "$firmware" ]]; then cmp "$firmware" reader.so; fi
 truncate -s 320M media.img
 mkfs.xfs -q -f -m rmapbt=1 -p proto media.img

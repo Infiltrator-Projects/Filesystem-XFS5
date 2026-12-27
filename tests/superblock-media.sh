@@ -8,7 +8,7 @@ module=$(realpath "${2:?packaged XFS.so}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-objcopy --dump-section ".infiltrator_boot=reader.elf" "$module" carrier-copy.elf
+cp -- "$module" "reader.elf"
 test -s reader.elf
 test -z "$(nm -Du reader.elf)"
 if readelf -dW reader.elf | grep '(NEEDED)' >/dev/null; then exit 1; fi
