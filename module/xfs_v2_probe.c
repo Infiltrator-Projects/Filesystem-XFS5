@@ -23,8 +23,9 @@ static uint32_t le32(const uint8_t *p)
 }
 
 static int inspect(const IfsFsHostRuntimeV2 *h, uint32_t *variant, IfsFsVolumeInfoV2 *volume,
-                   XfsReader *reader)
+                   XfsReader *reader, int *pending)
 {
+    if(pending)*pending=0;
     uint8_t *sb;
     uint32_t span, sector, block, agblocks, agcount, off, version;
     uint64_t dblocks, free_blocks;
@@ -109,7 +110,14 @@ static int inspect(const IfsFsHostRuntimeV2 *h, uint32_t *variant, IfsFsVolumeIn
         /* A log-incompatible feature must not be reported as a fully
          * supported volume by PROBE when the namespace reader cannot
          * replay it or interpret the associated metadata. */
-        if ((incompat & ~UINT32_C(0x2f)) || (incompat & UINT32_C(0x10)) ||
+        /* A probe or read-only mount always rejects NEEDSREPAIR. Only
+         * the exclusive repair path may attempt the strict four-AG check. */
+        if (pending && incompat==0x11u && !xfs_be32(sb+220u) &&
+            !(h->capabilities&IFS_FS_HOST_READ_ONLY) &&
+            (h->capabilities&IFS_FS_HOST_EXCLUSIVE) &&
+            (h->capabilities&IFS_FS_HOST_DURABLE))
+            *pending=1;
+        else if ((incompat & ~UINT32_C(0x2f)) || (incompat & UINT32_C(0x10)) ||
             xfs_be32(sb + 220u)) {
             result = IFS_FS_UNSUPPORTED;
             goto done;
@@ -142,7 +150,7 @@ done:
 }
 static int probe(const IfsFsHostRuntimeV2 *h, uint32_t *variant)
 {
-    return inspect(h, variant, NULL, NULL);
+    return inspect(h, variant, NULL, NULL, NULL);
 }
 
 /* Each handle retains its immutable reader until the last in-flight operation
@@ -150,6 +158,7 @@ static int probe(const IfsFsHostRuntimeV2 *h, uint32_t *variant)
 typedef struct {
     uintptr_t token;
     unsigned active;
+    int pending;
     XfsReader *reader;
     IfsFsVolumeInfoV2 info;
 #ifndef IFS_XFS_FIRMWARE
@@ -198,13 +207,14 @@ static int mount_impl(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeInf
     XfsReader *reader = h->allocate(h->context, sizeof(*reader));
     if (!reader)
         return IFS_FS_NO_MEMORY;
-    int rc = inspect(h, &variant, &measured, reader);
+    int pending=0;
+    int rc = inspect(h, &variant, &measured, reader, &pending);
     if (!rc)
         rc = xfs_reader_check_root(reader);
 #ifndef IFS_XFS_FIRMWARE
     if (!rc)
         rc = xfs_reader_allocation_summary(reader,measured.free_bytes,&measured.free_bytes);
-    if(!rc && !(h->capabilities&IFS_FS_HOST_READ_ONLY))rc=x_validate(reader,1);
+    if(!rc && !(h->capabilities&IFS_FS_HOST_READ_ONLY))rc=x_validate(reader,pending?2:1);
 #endif
     if (rc) {
         h->release(h->context, reader);
@@ -223,7 +233,7 @@ static int mount_impl(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeInf
                 break;
             token = ++next_token ^ (uintptr_t)(void *)mounts;
         }
-        mounts[i] = (Mount){.token=token,.reader=reader,.info=measured};
+        mounts[i] = (Mount){.token=token,.reader=reader,.info=measured,.pending=pending};
         *handle = (void *)mounts[i].token;
         *info = measured;
         break;
@@ -289,17 +299,18 @@ static int query_volume(void *handle, IfsFsVolumeInfoV2 *info)
     unlock_mounts();
     return m ? IFS_FS_OK : IFS_FS_INVALID;
 }
-static Mount *acquire(void *handle)
+static Mount *acquire_mode(void *handle,int repair)
 {
     lock_mounts();
     Mount *m = find_mount(handle);
-    if (m && !m->active)
+    if (m && !m->active && (repair || !m->pending))
         ++m->active;
     else
         m = NULL;
     unlock_mounts();
     return m;
 }
+static Mount *acquire(void *handle){return acquire_mode(handle,0);}
 static int finished(Mount *m, int rc)
 {
     lock_mounts();
@@ -505,7 +516,7 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
         (void)h->flush(h->context);return IFS_FS_IO_ERROR;
     }
     XfsReader reader;uint32_t observed=0u;
-    rc=inspect(h,&observed,NULL,&reader);
+    rc=inspect(h,&observed,NULL,&reader,NULL);
     return rc?rc:observed!=5u?IFS_FS_CORRUPT:xfs_reader_check_root(&reader);
 }
 static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
@@ -625,8 +636,8 @@ static const IfsFsAllocationOpsV2 allocation_ops={
 };
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
-             IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY},
-    .map=map_file,.plan=x_plan,.execute=x_execute,.verify=x_verify,.release_plan=x_free_plan
+             IFS_FS_DEFRAG_ALL},
+    .map=map_file,.plan=x_plan,.execute=x_execute,.verify=x_verify,.recover=x_recover,.release_plan=x_free_plan
 };
 #endif
 static const IfsFsCoreOpsV2 core = {

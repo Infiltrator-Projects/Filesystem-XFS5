@@ -133,7 +133,7 @@ int main(int argc, char **argv)
           vol->query);
     const IfsFsDefragOpsV2 *map=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
     if(api->runtime_profiles&IFS_FS_PROFILE_HOSTED)
-        CHECK(map && map->header.capabilities==(IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY) && map->map && map->plan && map->execute && map->verify && map->release_plan);
+        CHECK(map && map->header.capabilities==IFS_FS_DEFRAG_ALL && map->recover && map->map && map->plan && map->execute && map->verify && map->release_plan);
     else CHECK(!map);
     Device device = {open(argv[2], O_RDONLY), (uint32_t)strtoul(argv[4], NULL, 10), 0};
     struct stat st;

@@ -184,7 +184,7 @@ static int x_scan(const XfsReader *r,XEdit *x,int full)
        xfs_be16(sb+100)!=0xb4a5u || sb[126] || xfs_be64(sb+128)!=64 ||
        xfs_be64(sb+64)!=65 || xfs_be64(sb+72)!=66 || xfs_be64(sb+16) ||
        xfs_be32(sb+200)!=0x18au || xfs_be32(sb+204)!=0x18au ||
-       xfs_be64(sb+208) || xfs_be32(sb+216)!=1 || xfs_be32(sb+220) ||
+       xfs_be64(sb+208) || xfs_be32(sb+216)!=(full==2?0x11u:1u) || xfs_be32(sb+220) ||
        xfs_be64(sb+240) || le32(sb+224)!=xfs_crc_field(sb,512,224) ||
        memcmp(sb+32,r->uuid,16))return IFS_FS_UNSUPPORTED;
     if((rc=x_log(r,full)) || (rc=x_read(r,8,x->inos,sizeof(x->inos))))return rc;
@@ -225,11 +225,36 @@ static int x_scan(const XfsReader *r,XEdit *x,int full)
         if((i==1 || i==2) && (xfs_be64(ino+56) || xfs_be64(ino+64) ||
            xfs_be32(ino+76)))return IFS_FS_UNSUPPORTED;
     }
+    /* Repair is limited to a relocation of the same set of live blocks.
+     * The old or new BNO/CNT pair must be internally consistent and agree
+     * with the total space in the marked superblock. No log replay here. */
+    if(full==2){
+        uint64_t ordinary;
+        rc=xfs_reader_allocation_summary(r,xfs_be64(sb+144)*FMT_BLOCK,&ordinary);
+        if(rc)return rc;
+    }
     if((rc=x_groups(r,x)))return rc;
     uint8_t observed[FMT_BLOCK];
     for(unsigned a=0;a<FMT_AGS;++a)for(unsigned i=0;i<4;++i) {
         if((rc=x_read(r,a*r->ag_blocks+i,observed,FMT_BLOCK)))return rc;
-        if(memcmp(x->group[a][i],observed,FMT_BLOCK))return IFS_FS_CORRUPT;
+        const uint8_t *expected=x->group[a][i];
+        if(full==2 && i==0){
+            /* Match all four marked superblocks, including counters and
+             * CRCs. Only the validated free count and longest run can
+             * differ in the AGF. AGI, AGFL and inode tree stay identical. */
+            if(le32(observed+512+216)!=xfs_crc_field(observed+512,512,216))
+                return IFS_FS_CORRUPT;
+            memcpy(observed+512+52,expected+512+52,8);
+            memcpy(observed+512+216,expected+512+216,4);
+        }
+        if(full==2 && (i==1 || i==2)){
+            uint32_t runs=xfs_be16(observed+6);
+            if(runs>X_MAX_RUNS || le32(observed+52)!=xfs_crc_field(observed,FMT_BLOCK,52) ||
+               memcmp(observed,expected,6) || memcmp(observed+8,expected+8,44))return IFS_FS_CORRUPT;
+            for(unsigned j=56+8*runs;j<FMT_BLOCK;j++)if(observed[j])return IFS_FS_CORRUPT;
+            continue;
+        }
+        if(memcmp(expected,observed,FMT_BLOCK))return IFS_FS_CORRUPT;
     }
     return IFS_FS_OK;
 }
@@ -279,6 +304,61 @@ static int x_permission(const Mount *m)
     return m->fault?IFS_FS_IO_ERROR:IFS_FS_OK;
 }
 
+static int x_write_copies(const XfsReader *r,const uint8_t *sb)
+{
+    for(unsigned a=1;a<FMT_AGS;a++) {
+        int rc=fmt_write(&r->host,(uint64_t)a*r->ag_blocks*FMT_BLOCK,sb,512);
+        if(rc)return rc;
+    }
+    return IFS_FS_OK;
+}
+
+/* Only an explicit repair on an exclusive, newly mounted recovery handle
+ * can republish the two derived free-space indices. The inode census and
+ * all four repair markers are re-read before the first write. */
+static int x_recover_impl(Mount *m,uint64_t *repaired)
+{
+    int rc=x_permission(m);
+    if(rc)return rc;
+    if(m->plan)return IFS_FS_BUSY;
+    XfsReader *r=m->reader;
+    if(!m->pending)return x_validate(r,1);
+    XEdit *x=NULL;
+    if((rc=x_load(r,&x,2)))return rc;
+    m->fault=1;
+    for(unsigned a=0;a<FMT_AGS&&!rc;a++) {
+        const uint64_t base=(uint64_t)a*r->ag_blocks*FMT_BLOCK;
+        rc=fmt_write(&r->host,base+512,x->group[a][0]+512,512);
+        if(!rc)rc=fmt_write(&r->host,base+FMT_BLOCK,x->group[a][1],FMT_BLOCK);
+        if(!rc)rc=fmt_write(&r->host,base+2*FMT_BLOCK,x->group[a][2],FMT_BLOCK);
+    }
+    if(!rc)rc=x_sync(r);
+    /* Verify all rebuilt free indices against the inode census before
+     * clearing NEEDSREPAIR on any copy. */
+    uint8_t actual[FMT_BLOCK];
+    for(unsigned a=0;a<FMT_AGS&&!rc;a++)for(unsigned i=0;i<4&&!rc;i++){
+        rc=x_read(r,a*r->ag_blocks+i,actual,sizeof(actual));
+        if(!rc&&memcmp(actual,x->group[a][i],sizeof(actual)))rc=IFS_FS_CORRUPT;
+    }
+    xfs_put_be32(x->sb+216,1);xfs_write_crc_le(x->sb,512,224);
+    if(!rc)rc=x_write_copies(r,x->sb);
+    if(!rc)rc=x_sync(r);
+    if(!rc)rc=fmt_write(&r->host,0,x->sb,512);
+    if(!rc)rc=x_sync(r);
+    x_drop(r,x);
+    if(!rc)rc=x_validate(r,1);
+    if(!rc)rc=xfs_reader_check_root(r);
+    if(!rc){m->pending=0;m->fault=0;*repaired=1;}
+    return rc;
+}
+static int x_recover(void *h,uint32_t flags,uint64_t *repaired)
+{
+    if(flags || !repaired)return IFS_FS_INVALID;
+    *repaired=0;
+    Mount *m=acquire_mode(h,1);
+    return m?finished(m,x_recover_impl(m,repaired)):IFS_FS_INVALID;
+}
+
 /* Keep the standard v5 NEEDSREPAIR bit on the primary during metadata
  * publication. Interrupted commits must be repaired offline before reuse.
  * All replacement data has been copied and compared before publication. */
@@ -292,16 +372,20 @@ static int x_publish(Mount *m,XEdit *x)
     memcpy(mark,x->sb,512);
     xfs_put_be32(mark+216,0x11u);xfs_write_crc_le(mark,512,224);
     m->fault=1;
-    if((rc=fmt_write(&r->host,0,mark,512)) || (rc=x_sync(r)))return rc;
+    /* A relocation changes no volume-wide counters. Mark its secondary
+     * copies too. Interrupted namespace mutations remain offline-only. */
+    if((rc=fmt_write(&r->host,0,mark,512)) ||
+       (m->plan && (rc=x_write_copies(r,mark))) || (rc=x_sync(r)))return rc;
     if((rc=fmt_write(&r->host,8u*FMT_BLOCK,x->inos,sizeof(x->inos))) ||
        (rc=x_sync(r)))return rc;
     for(unsigned a=0;a<FMT_AGS;a++) {
-        uint32_t skip=a?0:512;
+        uint32_t skip=(a&&!m->plan)?0:512;
         uint64_t pos=(uint64_t)a*r->ag_blocks*FMT_BLOCK;
         const uint8_t *g=(const uint8_t *)x->group[a];
         if((rc=fmt_write(&r->host,pos+skip,g+skip,sizeof(x->group[a])-skip)))return rc;
     }
-    if((rc=x_sync(r)) || (rc=fmt_write(&r->host,0,x->sb,512)) ||
+    if((rc=x_sync(r)) || (m->plan && (rc=x_write_copies(r,x->sb))) ||
+       (rc=fmt_write(&r->host,0,x->sb,512)) ||
        (rc=x_sync(r)))return rc;
     m->info.free_bytes=(xfs_be64(x->sb+144)-4u*FMT_AGS)*FMT_BLOCK;
     m->fault=0;

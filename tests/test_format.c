@@ -123,7 +123,7 @@ int main(int argc,char **argv)
     h.capabilities|=IFS_FS_HOST_DURABLE;
     CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK && mount);
     const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    CHECK(defrag);
+    CHECK(defrag && defrag->recover && defrag->header.capabilities==IFS_FS_DEFRAG_ALL);
     uint8_t values[4097],actual[4097];
     for(size_t i=0;i<sizeof(values);++i)values[i]=(uint8_t)(i*23u+5u);
     CHECK(core->create(mount,"/Alpha",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
@@ -150,6 +150,36 @@ int main(int argc,char **argv)
     for(unsigned pass=0;pass<3u;++pass){
         CHECK(defrag->plan(mount,"/",pass?10u:0u,&plan)==IFS_FS_OK && plan);
         CHECK(core->write(mount,"/Alpha",9,values,1)==IFS_FS_BUSY);
+        if(!pass && getenv("IFS_TEST_INTERRUPT")){
+            /* Stop with durable replacement inodes and the old free-space
+             * trees. No ordinary access, read-only mount or repair with a
+             * damaged tree is permitted. */
+            m.fail_flush=m.flushes+3u;
+            CHECK(defrag->execute(mount,plan,&moved)==IFS_FS_IO_ERROR);
+            defrag->release_plan(mount,plan);
+            CHECK(core->unmount(mount)==IFS_FS_IO_ERROR);
+            unsigned writes=m.writes;
+            uint8_t before,after;
+            CHECK(pread(m.fd,&before,1,4096+52)==1);
+            after=before^1u;
+            CHECK(pwrite(m.fd,&after,1,4096+52)==1);
+            CHECK(core->mount(&h,&mount,&info)!=IFS_FS_OK && !mount);
+            CHECK(pwrite(m.fd,&before,1,4096+52)==1);
+            CHECK(core->mount(&ro,&mount,&info)!=IFS_FS_OK && !mount);
+            CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK && mount);
+            CHECK(core->read(mount,"/Alpha",0,actual,sizeof(actual))!=IFS_FS_OK);
+            uint64_t repaired=0;
+            CHECK(defrag->recover(mount,1,&repaired)==IFS_FS_INVALID);
+            CHECK(m.writes==writes);
+            CHECK(defrag->recover(mount,0,&repaired)==IFS_FS_OK && repaired==1);
+            writes=m.writes;
+            CHECK(defrag->recover(mount,0,&repaired)==IFS_FS_OK && !repaired && writes==m.writes);
+            CHECK(core->read(mount,"/Alpha",0,actual,sizeof(actual))==IFS_FS_OK);
+            CHECK(!memcmp(values,actual,sizeof(values)));
+            CHECK(vol->check(mount,0,&errors)==IFS_FS_OK && !errors);
+            puts("XFS interrupted relocation, CRC refusal and idempotent repair PASS");
+            continue;
+        }
         CHECK(defrag->execute(mount,plan,&moved)==IFS_FS_OK);
         CHECK(!pass?moved==sizeof(values):pass==1?moved>0u:moved==0u);
         CHECK(defrag->verify(mount,plan)==IFS_FS_OK);
