@@ -152,12 +152,19 @@ typedef struct {
     unsigned active;
     XfsReader *reader;
     IfsFsVolumeInfoV2 info;
+#ifndef IFS_XFS_FIRMWARE
+    struct XPlan *plan;
+    int fault;
+#endif
 } Mount;
 static Mount mounts[IFS_FS_RO_MAX_SESSIONS_V2];
 static atomic_flag registry_lock = ATOMIC_FLAG_INIT;
 static uintptr_t next_token;
 #ifndef IFS_XFS_FIRMWARE
 static int formatting;
+static int x_validate(const XfsReader *r,int full);
+static void x_release(const XfsReader *r,struct XPlan *p);
+static int opening;
 #endif
 static void lock_mounts(void)
 {
@@ -175,15 +182,17 @@ static Mount *find_mount(void *handle)
             return &mounts[i];
     return NULL;
 }
-static int mount_volume(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeInfoV2 *info)
+static int mount_impl(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeInfoV2 *info)
 {
     if (!handle || !info || info->structure_bytes < sizeof(*info))
         return IFS_FS_INVALID;
     *handle = NULL;
     if (!ifs_fs_host_v2_valid(h))
         return IFS_FS_INVALID;
+#ifdef IFS_XFS_FIRMWARE
     if (!(h->capabilities & IFS_FS_HOST_READ_ONLY))
         return IFS_FS_ACCESS;
+#endif
     IfsFsVolumeInfoV2 measured;
     uint32_t variant;
     XfsReader *reader = h->allocate(h->context, sizeof(*reader));
@@ -195,6 +204,7 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeI
 #ifndef IFS_XFS_FIRMWARE
     if (!rc)
         rc = xfs_reader_allocation_summary(reader,measured.free_bytes,&measured.free_bytes);
+    if(!rc && !(h->capabilities&IFS_FS_HOST_READ_ONLY))rc=x_validate(reader,1);
 #endif
     if (rc) {
         h->release(h->context, reader);
@@ -213,7 +223,7 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeI
                 break;
             token = ++next_token ^ (uintptr_t)(void *)mounts;
         }
-        mounts[i] = (Mount){token, 0, reader, measured};
+        mounts[i] = (Mount){.token=token,.reader=reader,.info=measured};
         *handle = (void *)mounts[i].token;
         *info = measured;
         break;
@@ -223,6 +233,26 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h, void **handle, IfsFsVolumeI
         return IFS_FS_OK;
     reader->host.release(reader->host.context, reader);
     return IFS_FS_BUSY;
+}
+static int mount_volume(const IfsFsHostRuntimeV2 *h,void **handle,IfsFsVolumeInfoV2 *info)
+{
+#ifdef IFS_XFS_FIRMWARE
+    return mount_impl(h,handle,info);
+#else
+    if(handle)*handle=NULL;
+    if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
+    lock_mounts();
+    int blocked=opening || formatting;
+    for(unsigned i=0;i<IFS_FS_RO_MAX_SESSIONS_V2;i++)
+        if(mounts[i].reader && (!(h->capabilities&IFS_FS_HOST_READ_ONLY) ||
+           !(mounts[i].reader->host.capabilities&IFS_FS_HOST_READ_ONLY)))blocked=1;
+    if(!blocked)opening=1;
+    unlock_mounts();
+    if(blocked)return IFS_FS_BUSY;
+    int rc=mount_impl(h,handle,info);
+    lock_mounts();opening=0;unlock_mounts();
+    return rc;
+#endif
 }
 static int unmount_volume(void *handle)
 {
@@ -234,10 +264,18 @@ static int unmount_volume(void *handle)
         return rc;
     }
     XfsReader *reader = m->reader;
+    int rc=IFS_FS_OK;
+#ifndef IFS_XFS_FIRMWARE
+    struct XPlan *p=m->plan;
+    if(m->fault)rc=IFS_FS_IO_ERROR;
+#endif
     *m = (Mount){0};
     unlock_mounts();
+#ifndef IFS_XFS_FIRMWARE
+    x_release(reader,p);
+#endif
     reader->host.release(reader->host.context, reader);
-    return IFS_FS_OK;
+    return rc;
 }
 static int query_volume(void *handle, IfsFsVolumeInfoV2 *info)
 {
@@ -245,6 +283,7 @@ static int query_volume(void *handle, IfsFsVolumeInfoV2 *info)
         return IFS_FS_INVALID;
     lock_mounts();
     Mount *m = find_mount(handle);
+    if (m && m->active){unlock_mounts();return IFS_FS_BUSY;}
     if (m)
         *info = m->info;
     unlock_mounts();
@@ -254,7 +293,7 @@ static Mount *acquire(void *handle)
 {
     lock_mounts();
     Mount *m = find_mount(handle);
-    if (m && m->active != UINT_MAX)
+    if (m && !m->active)
         ++m->active;
     else
         m = NULL;
@@ -305,6 +344,43 @@ static void fmt_tree(uint8_t *p,const char *magic,uint32_t ag,
     xfs_put_be32(p+12,UINT32_MAX);xfs_put_be64(p+16,disk_block*8u);
     memcpy(p+32,uuid,16u);xfs_put_be32(p+48,ag);
 }
+/* The formatter and offline validator use the same canonical metadata. */
+static void fmt_ag(uint8_t *block,const uint8_t *sb,const uint8_t *uuid,
+                   uint32_t ag,uint32_t agblocks,uint32_t count)
+{
+        memset(block,0,FMT_BLOCK);memcpy(block,sb,FMT_SECTOR);
+        uint8_t *agf=block+512u,*agi=block+1024u,*agfl=block+1536u;
+        memcpy(agf,"XAGF",4u);xfs_put_be32(agf+4,1u);xfs_put_be32(agf+8,ag);
+        xfs_put_be32(agf+12,agblocks);xfs_put_be32(agf+16,1u);
+        xfs_put_be32(agf+20,2u);xfs_put_be32(agf+28,1u);
+        xfs_put_be32(agf+32,1u);xfs_put_be32(agf+44,3u);
+        xfs_put_be32(agf+48,4u);xfs_put_be32(agf+52,count);
+        xfs_put_be32(agf+56,count);memcpy(agf+64,uuid,16u);
+        xfs_write_crc_le(agf,512u,216u);
+        memcpy(agi,"XAGI",4u);xfs_put_be32(agi+4,1u);xfs_put_be32(agi+8,ag);
+        xfs_put_be32(agi+12,agblocks);xfs_put_be32(agi+16,ag?0u:64u);
+        xfs_put_be32(agi+20,3u);xfs_put_be32(agi+24,1u);
+        xfs_put_be32(agi+28,ag?0u:61u);xfs_put_be32(agi+32,ag?UINT32_MAX:64u);
+        xfs_put_be32(agi+36,UINT32_MAX);
+        for(unsigned i=0;i<64u;++i)xfs_put_be32(agi+40u+4u*i,UINT32_MAX);
+        memcpy(agi+296,uuid,16u);xfs_write_crc_le(agi,512u,312u);
+        memcpy(agfl,"XAFL",4u);xfs_put_be32(agfl+4,ag);memcpy(agfl+8,uuid,16u);
+        for(unsigned i=36u;i<512u;i+=4u)xfs_put_be32(agfl+i,UINT32_MAX);
+        for(unsigned i=0;i<4u;++i)xfs_put_be32(agfl+36u+4u*i,4u+i);
+        xfs_write_crc_le(agfl,512u,32u);
+}
+static void fmt_log(uint8_t *block,const uint8_t *uuid)
+{
+    memset(block,0,FMT_BLOCK);xfs_put_be32(block,0xfeedbabeu);
+    xfs_put_be32(block+4,1u);xfs_put_be32(block+8,2u);
+    xfs_put_be32(block+12,512u);xfs_put_be64(block+16,UINT64_C(1)<<32);
+    xfs_put_be64(block+24,UINT64_C(1)<<32);xfs_put_be32(block+36,UINT32_MAX);
+    xfs_put_be32(block+40,1u);xfs_put_be32(block+44,0xb0c0d0d0u);
+    xfs_put_be32(block+300,1u);memcpy(block+304,uuid,16u);
+    xfs_put_be32(block+320,32768u);
+    xfs_put_be32(block+512,1u);xfs_put_be32(block+516,8u);
+    block[520]=0xaau;block[521]=0x20u;block[524]=0x6eu;block[525]=0x55u;
+}
 static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
 {
     const uint64_t blocks=h->volume_bytes/FMT_BLOCK;
@@ -354,26 +430,7 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
         const uint64_t base=(uint64_t)ag*agblocks;
         const uint32_t start=ag==0?16u:ag==FMT_LOG_AG?FMT_LOG_START+FMT_LOG_BLOCKS:8u;
         const uint32_t count=agblocks-start;
-        memset(block,0,sizeof(block));memcpy(block,sb,sizeof(sb));
-        uint8_t *agf=block+512u,*agi=block+1024u,*agfl=block+1536u;
-        memcpy(agf,"XAGF",4u);xfs_put_be32(agf+4,1u);xfs_put_be32(agf+8,ag);
-        xfs_put_be32(agf+12,agblocks);xfs_put_be32(agf+16,1u);
-        xfs_put_be32(agf+20,2u);xfs_put_be32(agf+28,1u);
-        xfs_put_be32(agf+32,1u);xfs_put_be32(agf+44,3u);
-        xfs_put_be32(agf+48,4u);xfs_put_be32(agf+52,count);
-        xfs_put_be32(agf+56,count);memcpy(agf+64,uuid,16u);
-        xfs_write_crc_le(agf,512u,216u);
-        memcpy(agi,"XAGI",4u);xfs_put_be32(agi+4,1u);xfs_put_be32(agi+8,ag);
-        xfs_put_be32(agi+12,agblocks);xfs_put_be32(agi+16,ag?0u:64u);
-        xfs_put_be32(agi+20,3u);xfs_put_be32(agi+24,1u);
-        xfs_put_be32(agi+28,ag?0u:61u);xfs_put_be32(agi+32,ag?UINT32_MAX:64u);
-        xfs_put_be32(agi+36,UINT32_MAX);
-        for(unsigned i=0;i<64u;++i)xfs_put_be32(agi+40u+4u*i,UINT32_MAX);
-        memcpy(agi+296,uuid,16u);xfs_write_crc_le(agi,512u,312u);
-        memcpy(agfl,"XAFL",4u);xfs_put_be32(agfl+4,ag);memcpy(agfl+8,uuid,16u);
-        for(unsigned i=36u;i<512u;i+=4u)xfs_put_be32(agfl+i,UINT32_MAX);
-        for(unsigned i=0;i<4u;++i)xfs_put_be32(agfl+36u+4u*i,4u+i);
-        xfs_write_crc_le(agfl,512u,32u);
+        fmt_ag(block,sb,uuid,ag,agblocks,count);
         rc=fmt_write(h,base*FMT_BLOCK,block,sizeof(block));if(rc!=IFS_FS_OK)return rc;
         for(unsigned i=1;i<=2u;++i) {
             fmt_tree(block,i==1?"AB3B":"AB3C",ag,base+i,uuid,1u);
@@ -433,15 +490,7 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,const char *label)
         if(rc!=IFS_FS_OK)break;
     }
     h->release(h->context,zero);if(rc!=IFS_FS_OK)return rc;
-    memset(block,0,sizeof(block));xfs_put_be32(block,0xfeedbabeu);
-    xfs_put_be32(block+4,1u);xfs_put_be32(block+8,2u);
-    xfs_put_be32(block+12,512u);xfs_put_be64(block+16,UINT64_C(1)<<32);
-    xfs_put_be64(block+24,UINT64_C(1)<<32);xfs_put_be32(block+36,UINT32_MAX);
-    xfs_put_be32(block+40,1u);xfs_put_be32(block+44,0xb0c0d0d0u);
-    xfs_put_be32(block+300,1u);memcpy(block+304,uuid,16u);
-    xfs_put_be32(block+320,32768u);
-    xfs_put_be32(block+512,1u);xfs_put_be32(block+516,8u);
-    block[520]=0xaau;block[521]=0x20u;block[524]=0x6eu;block[525]=0x55u;
+    fmt_log(block,uuid);
     rc=fmt_write(h,logbase*FMT_BLOCK,block,sizeof(block));if(rc!=IFS_FS_OK)return rc;
     if(h->flush(h->context)!=0)return IFS_FS_IO_ERROR;
     sb[126]=0u;xfs_write_crc_le(sb,sizeof(sb),224u);
@@ -475,7 +524,7 @@ static int format_volume(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     for(const char *p=label;*p;++p)
         if((unsigned char)*p<33u || (unsigned char)*p>126u || *p=='/')return IFS_FS_INVALID;
     lock_mounts();
-    if(formatting){unlock_mounts();return IFS_FS_BUSY;}
+    if(formatting || opening){unlock_mounts();return IFS_FS_BUSY;}
     for(unsigned i=0;i<IFS_FS_RO_MAX_SESSIONS_V2;++i)
         if(mounts[i].reader){unlock_mounts();return IFS_FS_BUSY;}
     formatting=1;unlock_mounts();
@@ -511,21 +560,46 @@ static int volume_label(void *handle,char *out,uint32_t capacity,uint32_t *bytes
     out[n]=0;*bytes=n;
     return finished(m,IFS_FS_OK);
 }
+#ifndef IFS_XFS_FIRMWARE
+/* Discovery describes only geometry accepted by the hosted formatter.
+ * The formatter still validates group alignment and the exclusive lease. */
+#include "xfs_offline.h"
+static int default_format_profile(IfsFsFormatProfileV2 *profile)
+{
+    if(!profile || profile->structure_bytes<sizeof(*profile))return IFS_FS_INVALID;
+    *profile=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*profile),
+        .flags=IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK,
+        .format_variant=5u,.probe_variant=5u,
+        .exact_block_bytes=FMT_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(512)*1024u*1024u,
+        .recommended_bytes=UINT64_C(1024)*1024u*1024u,
+        .maximum_bytes=UINT64_C(16)*1024u*1024u*1024u
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_group={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=default_format_profile
+};
+#endif
+
 static const IfsFsVolumeOpsV2 volume_ops = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2), IFS_FS_GROUP_VOLUME, 0u,
                IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_LABEL_GET
 #ifndef IFS_XFS_FIRMWARE
-               | IFS_FS_VOLUME_FORMAT
+               | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_CHECK
 #endif
     },
     .query = query_volume, .label=volume_label
 #ifndef IFS_XFS_FIRMWARE
-    ,.format = format_volume
+    ,.format = format_volume,.check=x_check
 #endif
 };
 #ifndef IFS_XFS_FIRMWARE
-/* Only hosted Common V2 advertises file extent mapping. No writer or
- * relocation capability is inferred from the read-only data fork. */
+/* Only hosted Common V2 advertises the offline editor. Mapping remains
+ * available to the wider range of supported read-only profiles. */
 static int map_file(void *handle,const char *path,uint64_t first,
                     IfsFsExtentV2 *out,uint32_t capacity,uint32_t *written)
 {
@@ -551,20 +625,28 @@ static const IfsFsAllocationOpsV2 allocation_ops={
 };
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
-             IFS_FS_DEFRAG_MAP},
-    .map=map_file
+             IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY},
+    .map=map_file,.plan=x_plan,.execute=x_execute,.verify=x_verify,.release_plan=x_free_plan
 };
 #endif
 static const IfsFsCoreOpsV2 core = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2), IFS_FS_GROUP_CORE, 0u,
                IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT | IFS_FS_CORE_LIST |
-                   IFS_FS_CORE_READ},
+                   IFS_FS_CORE_READ
+#ifndef IFS_XFS_FIRMWARE
+                   | IFS_FS_CORE_CREATE | IFS_FS_CORE_WRITE
+#endif
+    },
     .probe = probe,
     .mount = mount_volume,
     .unmount = unmount_volume,
     .stat = stat_file,
     .directory_entry = list_directory,
-    .read = read_file};
+    .read = read_file
+#ifndef IFS_XFS_FIRMWARE
+    ,.create=x_create,.write=x_write
+#endif
+};
 static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)
 {
     if (lo > IFS_FS_GROUP_ABI_V2 || hi < IFS_FS_GROUP_ABI_V2)
@@ -575,6 +657,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)
         return &volume_ops.header;
     if (group == IFS_FS_GROUP_METADATA) return &metadata_ops.header;
 #ifndef IFS_XFS_FIRMWARE
+    if (group == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
     if (group == IFS_FS_GROUP_DEFRAG) return &defrag_ops.header;
     if (group == IFS_FS_GROUP_ALLOCATION) return &allocation_ops.header;
 #endif
@@ -592,7 +675,8 @@ static const IfsFsModuleApiV2 api = {
     .group_mask = IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) |
                   IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)
 #ifndef IFS_XFS_FIRMWARE
-                  | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
+                  | IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
+                      | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
 #endif
                   ,
     .query_group = query};

@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <sys/random.h>
-typedef struct {int fd;uint32_t sector;uint64_t bytes;unsigned writes;} Media;
+typedef struct {int fd;uint32_t sector;uint64_t bytes;unsigned writes,flushes,fail_flush;} Media;
 static int rd(void *ctx,uint64_t at,void *p,uint32_t n)
 {
     Media *m=ctx;
@@ -23,7 +23,10 @@ static int wr(void *ctx,uint64_t at,const void *p,uint32_t n)
     ++m->writes;
     return pwrite(m->fd,p,n,(off_t)at)==(ssize_t)n?0:-1;
 }
-static int flush(void *ctx){return fsync(((Media*)ctx)->fd);}
+static int flush(void *ctx){
+    Media *m=ctx;
+    return ++m->flushes==m->fail_flush?-1:fsync(m->fd);
+}
 static void *allocate(void *ctx,size_t n){(void)ctx;return malloc(n);}
 static void release(void *ctx,void *p){(void)ctx;free(p);}
 static int entropy(void *ctx,void *p,uint32_t n)
@@ -49,6 +52,19 @@ int main(int argc,char **argv)
     if(m.fd<0)return 2;
     int result=1;
     CHECK(ftruncate(m.fd,(off_t)m.bytes)==0);
+    const IfsFsFormatProfileOpsV2 *profiles=(const void *)ifs_fs_group_v2(
+        api,IFS_FS_GROUP_FORMAT_PROFILE);
+    IfsFsFormatProfileV2 profile={.structure_bytes=sizeof(profile)-1u};
+    CHECK(profiles && profiles->get_default);
+    CHECK(profiles->get_default(NULL)==IFS_FS_INVALID);
+    CHECK(profiles->get_default(&profile)==IFS_FS_INVALID);
+    profile.structure_bytes=sizeof(profile);
+    CHECK(profiles->get_default(&profile)==IFS_FS_OK);
+    CHECK(ifs_fs_format_profile_v2_valid(&profile));
+    CHECK(profile.format_variant==5u && profile.probe_variant==5u &&
+          profile.exact_block_bytes==4096u && profile.minimum_bytes<=m.bytes &&
+          profile.maximum_bytes>=m.bytes && profile.layout==IFS_FS_LAYOUT_MULTI_EXTENT);
+    CHECK(profile.flags==(IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK) && !m.writes);
     IfsFsHostRuntimeV2 h={
         .abi_version=IFS_FS_HOST_ABI_V2,.structure_bytes=sizeof(h),
         .capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE,
@@ -102,7 +118,65 @@ int main(int argc,char **argv)
     CHECK(core->directory_entry(mount,"/",0u,&entry)==IFS_FS_END);
     CHECK(vol->format(&h,variant,"NativeXFS",0u)==IFS_FS_BUSY);
     CHECK(core->unmount(mount)==IFS_FS_OK);
-    CHECK(core->mount(&h,&mount,&info)==IFS_FS_ACCESS && !mount);
+    h.capabilities=IFS_FS_HOST_EXCLUSIVE;
+    CHECK(core->mount(&h,&mount,&info)!=IFS_FS_OK && !mount);
+    h.capabilities|=IFS_FS_HOST_DURABLE;
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK && mount);
+    const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    CHECK(defrag);
+    uint8_t values[4097],actual[4097];
+    for(size_t i=0;i<sizeof(values);++i)values[i]=(uint8_t)(i*23u+5u);
+    CHECK(core->create(mount,"/Alpha",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->create(mount,"/Alpha",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+    CHECK(core->create(mount,"/Beta",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/Alpha",0,values,4096)==IFS_FS_OK);
+    CHECK(core->write(mount,"/Beta",0,values,511)==IFS_FS_OK);
+    CHECK(core->create(mount,"/Gamma",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/Gamma",0,values+1,512)==IFS_FS_OK);
+    CHECK(core->write(mount,"/Alpha",4096,values+4096,1)==IFS_FS_OK);
+    void *plan=NULL;
+    uint64_t moved=0,errors=1;
+    CHECK(defrag->plan(mount,"/",0,&plan)==IFS_FS_OK);
+    /* Change a byte in the otherwise empty internal log. No write to the
+     * filesystem may be made by a plan relying on prior clean metadata. */
+    off_t logtail=(off_t)(m.bytes/2+20*4096);
+    uint8_t original=0,changed=1;
+    CHECK(pread(m.fd,&original,1,logtail)==1 && !original);
+    CHECK(pwrite(m.fd,&changed,1,logtail)==1);
+    unsigned snapshot=m.writes;
+    CHECK(defrag->execute(mount,plan,&moved)==IFS_FS_UNSUPPORTED && !moved);
+    CHECK(snapshot==m.writes && pwrite(m.fd,&original,1,logtail)==1);
+    defrag->release_plan(mount,plan);
+    for(unsigned pass=0;pass<3u;++pass){
+        CHECK(defrag->plan(mount,"/",pass?10u:0u,&plan)==IFS_FS_OK && plan);
+        CHECK(core->write(mount,"/Alpha",9,values,1)==IFS_FS_BUSY);
+        CHECK(defrag->execute(mount,plan,&moved)==IFS_FS_OK);
+        CHECK(!pass?moved==sizeof(values):pass==1?moved>0u:moved==0u);
+        CHECK(defrag->verify(mount,plan)==IFS_FS_OK);
+        defrag->release_plan(mount,plan);
+        CHECK(defrag->execute(mount,plan,&moved)==IFS_FS_INVALID);
+    }
+    CHECK(vol->check(mount,0,&errors)==IFS_FS_OK && !errors);
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    CHECK(core->mount(&ro,&mount,&info)==IFS_FS_OK);
+    CHECK(core->create(mount,"/Gamma",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
+    CHECK(core->read(mount,"/Alpha",0,actual,sizeof(actual))==IFS_FS_OK);
+    CHECK(!memcmp(values,actual,sizeof(values)));
+    CHECK(core->read(mount,"/Beta",0,actual,511)==IFS_FS_OK && !memcmp(values,actual,511));
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    if(getenv("IFS_TEST_INTERRUPT")) {
+        CHECK(core->mount(&h,&mount,&info)==IFS_FS_OK);
+        /* Stop on the dirty-marker barrier. Neither further mutation nor
+         * another writable mount may proceed on this disposable image. */
+        m.fail_flush=m.flushes+2u;
+        CHECK(core->create(mount,"/Interrupted",IFS_FS_ENTRY_FILE)==IFS_FS_IO_ERROR);
+        unsigned frozen=m.writes;
+        CHECK(core->write(mount,"/Beta",0,values,1)==IFS_FS_IO_ERROR);
+        CHECK(core->unmount(mount)==IFS_FS_IO_ERROR);
+        CHECK(core->mount(&h,&mount,&info)!=IFS_FS_OK && !mount);
+        CHECK(frozen==m.writes);
+        puts("XFS failed metadata barrier and write refusal PASS");
+    }
     puts("XFS v5 native format, root and allocation summary PASS");
     result=0;
 done:

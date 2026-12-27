@@ -129,11 +129,11 @@ int main(int argc, char **argv)
     CHECK(ifs_fs_api_v2_valid(api, "xfs"));
     const IfsFsCoreOpsV2 *core = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *vol = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_VOLUME);
-    CHECK(core && core->stat && core->directory_entry && core->read && !core->write && vol &&
+    CHECK(core && core->stat && core->directory_entry && core->read && (!!core->write==!!(api->runtime_profiles&IFS_FS_PROFILE_HOSTED)) && vol &&
           vol->query);
     const IfsFsDefragOpsV2 *map=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
     if(api->runtime_profiles&IFS_FS_PROFILE_HOSTED)
-        CHECK(map && map->header.capabilities==IFS_FS_DEFRAG_MAP && map->map);
+        CHECK(map && map->header.capabilities==(IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY) && map->map && map->plan && map->execute && map->verify && map->release_plan);
     else CHECK(!map);
     Device device = {open(argv[2], O_RDONLY), (uint32_t)strtoul(argv[4], NULL, 10), 0};
     struct stat st;
