@@ -4,9 +4,10 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-package=infiltrator-filesystem-xfs5
+package=infiltrator-filesystem-xfs
 module=XFS.so
-repository=Filesystem-XFS5
+# The Git repository is Filesystem-XFS5. Installed and release names retain the XFS alias.
+repository=Filesystem-XFS
 version=$(tr -d '\r\n' < VERSION)
 [[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
 if [ ! -d /Temporary ]; then
@@ -105,7 +106,7 @@ release() {
     echo 'Refusing to mix release artifacts' >&2; exit 1;
   }
   build_deb portable "dist/$package"_"$version"_amd64.deb
-  make_run "dist/filesystem-xfs5-$version-native-installer.run"
+  make_run "dist/filesystem-xfs-$version-native-installer.run"
   test "$(find dist -maxdepth 1 -type f | wc -l)" = 2
 }
 

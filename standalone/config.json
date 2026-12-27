@@ -1,5 +1,5 @@
 {
-  "repository": "Filesystem-XFS5",
+  "repository": "Filesystem-XFS",
   "module": "XFS.so",
   "pdf": "docs/XFS.pdf",
   "abi": "infiltrator_filesystem_api_v2",
