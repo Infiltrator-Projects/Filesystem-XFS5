@@ -657,3 +657,94 @@ static void x_free_plan(void *h,void *token)
         (void)finished(m,0);
     }
 }
+
+/* The shortform directory and inobt use a compact inode prefix.
+ * Keep the directory offsets and inode self-addresses in sync with it. */
+static int x_directory_edit(const XfsReader *r,XEdit *x,uint32_t id,const char *to)
+{
+    uint8_t *root=x->inos[0],*dir=root+X_FORK,temp[512-X_FORK]={0};
+    uint32_t src=6,at=6,offset=96;
+    memcpy(temp,dir,6);
+    for(uint32_t i=3;i<x->count+3;i++){
+        const uint8_t *e=dir+src;src+=8u+e[0];
+        if(i==id&&!to)continue;
+        uint32_t n=i==id?(uint32_t)strlen(to+1):e[0];
+        if(at+8u+n>sizeof(temp))return IFS_FS_NO_SPACE;
+        uint32_t slot=(!to&&i>id)?i-1u:i;
+        temp[at]=(uint8_t)n;xfs_put_be16(temp+at+1,offset);
+        memcpy(temp+at+3,i==id?(const uint8_t *)to+1:e+3,n);
+        temp[at+3+n]=1;xfs_put_be32(temp+at+4+n,64u+slot);
+        if(slot!=i){
+            memcpy(x->inos[slot],x->inos[i],512);
+            xfs_put_be64(x->inos[slot]+152,64u+slot);
+        }
+        at+=8u+n;offset+=(n+19u)&~7u;
+    }
+    if(!to){
+        uint32_t last=2u+x->count--;uint8_t *ino=x->inos[last];
+        uint32_t generation=xfs_be32(ino+92);
+        memset(ino,0,512);xfs_put_be16(ino,0x494eu);ino[4]=3;ino[5]=2;ino[83]=2;
+        xfs_put_be32(ino+92,generation+1u);xfs_put_be32(ino+96,UINT32_MAX);
+        xfs_put_be64(ino+152,64u+last);memcpy(ino+160,r->uuid,16);
+        xfs_write_crc_le(ino,512,100);
+    }
+    temp[0]=(uint8_t)x->count;memcpy(dir,temp,sizeof(temp));xfs_put_be64(root+56,at);
+    return IFS_FS_OK;
+}
+static int x_edit(Mount *m,const char *path,const char *to,uint64_t size,unsigned op)
+{
+    int rc=x_permission(m);if(rc)return rc;
+    if(m->plan)return IFS_FS_BUSY;
+    const XfsReader *r=m->reader;
+    XEdit *x=NULL;if((rc=x_load(r,&x,0)))return rc;
+    uint32_t id=0;if((rc=x_find(x,path,&id)))goto done;
+    uint8_t *ino=x->inos[id];
+    if(op==IFS_FS_CORE_TRUNCATE){
+        if(size>r->host.volume_bytes){rc=IFS_FS_NO_SPACE;goto done;}
+        uint64_t old=xfs_be64(ino+56);if(size==old)goto done;
+        uint32_t total=(uint32_t)((size+FMT_BLOCK-1u)/FMT_BLOCK);
+        if(size>old){
+            uint32_t base=0;
+            if((rc=x_run(r,x->used,total,&base))||
+               (rc=x_copy(r,ino,base,total,0,0,NULL,0)))goto done;
+            x_repoint(ino,base,total);
+        }else{
+            uint32_t used=0,pos=0;
+            for(uint32_t j=0;j<xfs_be32(ino+76);j++){
+                uint8_t *e=ino+X_FORK+16u*j;
+                uint32_t n=x_length(e);if(n>total-pos)n=total-pos;
+                if(n){x_set(e,pos,x_phys(e),n);pos+=n;used++;}
+                else memset(e,0,16);
+            }
+            xfs_put_be32(ino+76,used);
+        }
+        xfs_put_be64(ino+56,size);xfs_put_be64(ino+64,total);
+    }else{
+        if(op==IFS_FS_CORE_RENAME){
+            uint32_t other=0;rc=x_find(x,to,&other);
+            if(!rc){rc=other==id?IFS_FS_OK:IFS_FS_EXISTS;goto done;}
+            if(rc!=IFS_FS_NOT_FOUND)goto done;
+        }
+        if((rc=x_directory_edit(r,x,id,to)))goto done;
+        ino=x->inos[0];
+    }
+    if(r->host.realtime_ns){
+        uint64_t t=r->host.realtime_ns(r->host.context)/1000000000u;
+        if(t<=INT32_MAX){xfs_put_be32(ino+40,t);xfs_put_be32(ino+48,t);}
+    }
+    rc=x_publish(m,x);
+done:
+    x_drop(r,x);return rc;
+}
+static int edit_file(void *h,const char *path,const char *to,uint64_t size,unsigned op)
+{
+    Mount *m=acquire(h);
+    return m?finished(m,x_edit(m,path,to,size,op)):IFS_FS_INVALID;
+}
+
+static int remove_regular(void *h,const char *p)
+{return edit_file(h,p,NULL,0,IFS_FS_CORE_REMOVE);}
+static int rename_regular(void *h,const char *p,const char *to)
+{return edit_file(h,p,to,0,IFS_FS_CORE_RENAME);}
+static int truncate_regular(void *h,const char *p,uint64_t bytes)
+{return edit_file(h,p,NULL,bytes,IFS_FS_CORE_TRUNCATE);}

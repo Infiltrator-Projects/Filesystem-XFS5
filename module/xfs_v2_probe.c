@@ -645,7 +645,8 @@ static const IfsFsCoreOpsV2 core = {
                IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT | IFS_FS_CORE_LIST |
                    IFS_FS_CORE_READ
 #ifndef IFS_XFS_FIRMWARE
-                   | IFS_FS_CORE_CREATE | IFS_FS_CORE_WRITE
+                   | IFS_FS_CORE_CREATE | IFS_FS_CORE_WRITE | IFS_FS_CORE_REMOVE
+                   | IFS_FS_CORE_RENAME | IFS_FS_CORE_TRUNCATE
 #endif
     },
     .probe = probe,
@@ -655,7 +656,8 @@ static const IfsFsCoreOpsV2 core = {
     .directory_entry = list_directory,
     .read = read_file
 #ifndef IFS_XFS_FIRMWARE
-    ,.create=x_create,.write=x_write
+    ,.create=x_create,.write=x_write,
+      .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular
 #endif
 };
 static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)

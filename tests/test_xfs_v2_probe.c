@@ -30,7 +30,7 @@ int main(void){
         ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     CHECK(core && core->probe && core->mount && core->unmount &&
           vol && vol->query && core->write && core->create);
-    CHECK(core->header.capabilities==(IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_WRITE|IFS_FS_CORE_CREATE));
+    CHECK(core->header.capabilities==(IFS_FS_CORE_ALL));
     CHECK(vol->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_CHECK) && vol->format && vol->label && !vol->set_label);
     IfsFsHostRuntimeV2 h={0};
     h.abi_version=IFS_FS_HOST_ABI_V2;h.structure_bytes=sizeof(h);
