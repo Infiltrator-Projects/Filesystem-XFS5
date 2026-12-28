@@ -53,3 +53,9 @@ The original-format reference and historical migration notes describe different 
 The [engineering reference](docs/XFS-TECHNICAL-REFERENCE.md) adds field-level original-format guidance. The earlier manual is retained as a historical appendix in the PDF.
 
 The offline writer supports regular-file rename, truncate and removal within the supported update profile. Release qualification exercises these operations on both installed builds with 512-byte and 4096-byte logical sectors.
+
+## Clean Linux unmounts
+
+The offline writer accepts a clean Linux unmount on provider-created XFS5 volumes within the four-group, shortform-root profile. It verifies the last unmount record, compares all three backup superblocks, and checks the active counters against file extents and both free-space trees. All v5 checksums and metadata log sequence numbers are checked before comparing allocation records. A regular file can have an empty extent-format attribute fork. Nonempty attributes, replay and general updates to arbitrary mkfs.xfs images are outside this profile.
+
+The release check uses disposable images, Linux file creation, an offline replacement and a second Linux mount. It also tests a 4 KiB host transfer, xfs_repair in read-only mode and write refusal on damaged copies.
