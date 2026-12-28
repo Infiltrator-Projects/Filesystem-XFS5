@@ -53,6 +53,7 @@ jobs:
           test "$(find dist -maxdepth 1 -name '*.ko' | wc -l)" = 0
           mkdir -p "$RUNNER_TEMP/portable"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
+          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/XFS.so"
           test "$(find "$RUNNER_TEMP/portable" -type f | wc -l)" = 2
           sh tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Filesystems/XFS.so"
       - name: Qualify CPU-native RUN payload

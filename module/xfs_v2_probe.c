@@ -61,6 +61,7 @@ static int inspect(const IfsFsHostRuntimeV2 *h, uint32_t *variant, IfsFsVolumeIn
     agblocks = xfs_be32(sb + 84);
     agcount = xfs_be32(sb + 88);
     version = (uint32_t)(xfs_be16(sb + 100) & 0x000fu);
+    if (version == 4u) { result = IFS_FS_NOT_FOUND; goto done; }
     const uint16_t disk_sector = xfs_be16(sb + 102);
     const uint16_t inode_size = xfs_be16(sb + 104);
     unsigned ag_shift = 0;
@@ -70,7 +71,7 @@ static int inspect(const IfsFsHostRuntimeV2 *h, uint32_t *variant, IfsFsVolumeIn
     if (block < 512u || block > 65536u || (block & (block - 1u)) || !dblocks ||
         free_blocks > dblocks || dblocks > h->volume_bytes / block || !agblocks || !agcount ||
         dblocks <= (uint64_t)agblocks * (agcount - 1u) || dblocks > (uint64_t)agblocks * agcount ||
-        (version != 4u && version != 5u) || sb[121] < 9u || sb[121] > 15u ||
+        version != 5u || sb[121] < 9u || sb[121] > 15u ||
         disk_sector != (1u << sb[121]) || disk_sector > block || sb[122] < 8u || sb[122] > 11u ||
         inode_size != (1u << sb[122]) || inode_size > block || sb[124] != ag_shift ||
         sb[127] > 100u || sb[120] + sb[192] > 16u ||

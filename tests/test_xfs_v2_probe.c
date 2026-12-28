@@ -46,16 +46,14 @@ int main(void){
     be16(disk+100,4);be16(disk+102,512);be16(disk+104,256);
     be16(disk+106,16);disk[120]=12;disk[121]=9;
     disk[122]=8;disk[123]=4;disk[124]=7;
-    CHECK(core->probe(&h,&variant)==IFS_FS_OK && variant==4);
+    CHECK(core->probe(&h,&variant)==IFS_FS_NOT_FOUND && variant==0);
     IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
-    /* This superblock-only v4 image has neither a journal nor an inode
-     * allocation tree. A namespace mount must refuse it. Independent
-     * real-media tests exercise successful multiple-mount lifecycles. */
+    /* Version 4 belongs to the independent XFS4 module. */
     void *mounted=NULL;
-    CHECK(core->mount(&h,&mounted,&info)==IFS_FS_CORRUPT && !mounted);
+    CHECK(core->mount(&h,&mounted,&info)==IFS_FS_NOT_FOUND && !mounted);
     be64(disk+144,257u);
     info.structure_bytes=sizeof(info);
-    CHECK(core->mount(&h,&mounted,&info)==IFS_FS_CORRUPT && !mounted);
+    CHECK(core->mount(&h,&mounted,&info)==IFS_FS_NOT_FOUND && !mounted);
     be64(disk+144,100u);
     /* The canonical native CRC writer is the oracle for a 4-KiB
      * version-5 superblock, not a duplicate test-only checksum parser. */
@@ -103,7 +101,7 @@ int main(void){
         be16(disk+102,invalid_sectors[i]);variant=0;
         CHECK(core->probe(&h,&variant)==IFS_FS_CORRUPT && variant==0);
     }
-    be16(disk+100,4);be16(disk+102,512);disk[121]=9;
+    be16(disk+100,5);be16(disk+102,512);disk[121]=9;
     be64(disk+8,UINT64_MAX);variant=0;
     CHECK(core->probe(&h,&variant)==IFS_FS_CORRUPT && variant==0);
     be64(disk+8,256);disk[0]=0;

@@ -152,7 +152,12 @@ int main(int argc, char **argv)
     void *mount = NULL, *second = NULL;
     uint32_t variant = 0;
     IfsFsVolumeInfoV2 info = {.structure_bytes = sizeof(info)};
-    CHECK(core->probe(&host, &variant) == IFS_FS_OK && (variant == 4 || variant == 5));
+    if (!strcmp(argv[5], "foreign")) {
+        CHECK(core->probe(&host, &variant) == IFS_FS_NOT_FOUND && variant == 0);
+        CHECK(core->mount(&host, &mount, &info) == IFS_FS_NOT_FOUND && !mount);
+        goto done;
+    }
+    CHECK(core->probe(&host, &variant) == IFS_FS_OK && variant == 5);
     int rc = core->mount(&host, &mount, &info);
     if (!strcmp(argv[5], "dirty-log")) {
         CHECK(rc == IFS_FS_UNSUPPORTED && !mount);

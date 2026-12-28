@@ -13,11 +13,11 @@
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
 
-> **Current repository boundary — XFS version 5.** The intended independent provider owns the CRC-enabled v5 on-disk metadata format, including native geometry and supported v5 feature combinations. Non-CRC version 4 belongs to [Filesystem-XFS4](https://github.com/Infiltrator-Projects/Filesystem-XFS4). The existing native source still contains combined v4/v5 recognition and reader logic with legacy `xfs` / `XFS.so` identity. Code, package, provider identity and consumer integration separation remain outstanding; the combined implementation and earlier qualification records do not establish completion of an independent v5 provider. References below to v4 and old artifact names are retained as source history and comparative format guidance.
+> The deployed `xfs` / `XFS.so` identity handles CRC-enabled XFS version 5. Version 4 belongs to [Filesystem-XFS4](https://github.com/Infiltrator-Projects/Filesystem-XFS4). The two providers share a disk signature and select by the version field. Tests check that XFS5 declines real XFS4 images at both host sector sizes without altering the media.
 
 ## 1. Purpose and format scope
 
-XFS v4 and v5, with native allocation-group structures. This repository owns the format-specific implementation of `XFS.so` for InfiltratorOS.
+XFS v5, with native allocation-group structures. This repository owns the format-specific implementation of `XFS.so` for InfiltratorOS.
 
 ## 2. On-disk architecture and invariants
 

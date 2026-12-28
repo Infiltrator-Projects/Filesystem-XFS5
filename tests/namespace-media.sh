@@ -96,6 +96,8 @@ truncate -s 320M v4.img
 mkfs.xfs -q -f -m crc=0 -p proto v4.img
 sha256sum v4.img > v4.sha256
 for module in "$carrier" "$work/reader.so"; do
-    "$reader" "$module" v4.img "$work/source" 512 clean
+    for sector in 512 4096; do
+        "$reader" "$module" v4.img "$work/source" "$sector" foreign
+    done
 done
 sha256sum -c v4.sha256

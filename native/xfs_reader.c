@@ -56,7 +56,8 @@ int xfs_reader_configure(XfsReader *r, const IfsFsHostRuntimeV2 *host, const uin
     r->dir_log = sb[192];
     r->inode_bytes = xfs_be16(sb + 104);
     uint16_t version = xfs_be16(sb + 100);
-    r->v5 = (version & 15u) == 5;
+    if ((version & 15u) != 5u) return IFS_FS_NOT_FOUND;
+    r->v5 = 1;
     uint32_t incompat = r->v5 ? xfs_be32(sb + 216) : 0;
     r->sector_bytes = xfs_be16(sb + 102);
     r->sparse = !!(incompat & 2u);
