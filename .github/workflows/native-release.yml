@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: b30c84e3544629a14b84e9af04d61aa3161ee340
+          ref: 2ae380271b60df3b68f12fec36ec495ef4c0abb9
           path: exchange-headers
           persist-credentials: false
       - name: Verify clean Linux unmount, offline writes, Linux remount and xfs_repair
@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           git clone --quiet https://github.com/Infiltrator-Projects/Libraries "$RUNNER_TEMP/common-xfs"
-          git -C "$RUNNER_TEMP/common-xfs" checkout --quiet b30c84e3544629a14b84e9af04d61aa3161ee340
+          git -C "$RUNNER_TEMP/common-xfs" checkout --quiet 2ae380271b60df3b68f12fec36ec495ef4c0abb9
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$RUNNER_TEMP/common-xfs/include" tests/test_format.c -ldl -o "$RUNNER_TEMP/format-xfs"
           for profile in portable native-root; do
             sh tests/format_media.sh "$RUNNER_TEMP/format-xfs" "$RUNNER_TEMP/$profile/System/Filesystems/XFS.so" "$(command -v xfs_repair)"
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: b30c84e3544629a14b84e9af04d61aa3161ee340
+          ref: 2ae380271b60df3b68f12fec36ec495ef4c0abb9
           path: lifecycle-headers
           persist-credentials: false
       - name: Exercise persistent regular-file operations on both packaged modules
