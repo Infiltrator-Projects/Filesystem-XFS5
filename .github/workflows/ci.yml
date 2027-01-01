@@ -31,9 +31,9 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           DESTDIR="$stage" cmake --install build
           test "$(find "$stage" -type f | wc -l)" -eq 2
-          cmp build/XFS.so "$stage/System/Filesystems/XFS.so"
-          sh tests/check_v2_exports.sh "$stage/System/Filesystems/XFS.so"
-          test -s "$stage/System/Resources/Documentation/Filesystem-XFS.pdf"
+          cmp build/XFS.so "$stage/System/Libraries/Filesystems/XFS 5.so"
+          sh tests/check_v2_exports.sh "$stage/System/Libraries/Filesystems/XFS 5.so"
+          test -s "$stage/System/Resources/Manuals/Filesystems/XFS 5.pdf"
           test "$(find "$stage" -name '*.ko' | wc -l)" = 0
       - uses: actions/upload-artifact@v4
         with:

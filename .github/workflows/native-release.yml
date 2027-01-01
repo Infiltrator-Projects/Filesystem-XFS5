@@ -53,9 +53,9 @@ jobs:
           test "$(find dist -maxdepth 1 -name '*.ko' | wc -l)" = 0
           mkdir -p "$RUNNER_TEMP/portable"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
-          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/XFS.so"
+          sha256sum "$RUNNER_TEMP/portable/System/Libraries/Filesystems/XFS 5.so"
           test "$(find "$RUNNER_TEMP/portable" -type f | wc -l)" = 2
-          sh tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Filesystems/XFS.so"
+          sh tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Libraries/Filesystems/XFS 5.so"
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Boot
@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/exchange-pkg"
-          bash tests/kernel-exchange.sh xfs "$RUNNER_TEMP/exchange-pkg/System/Filesystems/XFS.so"
+          bash tests/kernel-exchange.sh xfs "$RUNNER_TEMP/exchange-pkg/System/Libraries/Filesystems/XFS 5.so"
       - name: Qualify CPU-native RUN payload
         run: |
           set -euo pipefail
@@ -84,7 +84,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/native-root"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/native-root"
           test "$(find "$RUNNER_TEMP/native-root" -type f | wc -l)" = 2
-          sh tests/check_v2_exports.sh "$RUNNER_TEMP/native-root/System/Filesystems/XFS.so"
+          sh tests/check_v2_exports.sh "$RUNNER_TEMP/native-root/System/Libraries/Filesystems/XFS 5.so"
       - name: Exercise XFS file reads and on-disk corruption through both package binaries
         run: |
           set -euo pipefail
@@ -92,7 +92,7 @@ jobs:
           git -C "$RUNNER_TEMP/common-xfs" checkout --quiet 2ae380271b60df3b68f12fec36ec495ef4c0abb9
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$RUNNER_TEMP/common-xfs/include" tests/test_format.c -ldl -o "$RUNNER_TEMP/format-xfs"
           for profile in portable native-root; do
-            sh tests/format_media.sh "$RUNNER_TEMP/format-xfs" "$RUNNER_TEMP/$profile/System/Filesystems/XFS.so" "$(command -v xfs_repair)"
+            sh tests/format_media.sh "$RUNNER_TEMP/format-xfs" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/XFS 5.so" "$(command -v xfs_repair)"
           done
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$RUNNER_TEMP/common-xfs/include" tests/test_superblock_media.c -ldl -o "$RUNNER_TEMP/test-xfs"
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I"$RUNNER_TEMP/common-xfs/include" tests/test_namespace_media.c -ldl -o "$RUNNER_TEMP/read-xfs"
@@ -109,8 +109,8 @@ jobs:
           bash tests/fragmented-media.sh "$TEST_KERNEL" "$modtree" "$fixtures"
           (cd "$fixtures" && sha256sum fragmented.img dirty-log.img bad-bmap.img > images.sha256)
           for profile in portable native-root; do
-            bash tests/superblock-media.sh "$RUNNER_TEMP/test-xfs" "$RUNNER_TEMP/$profile/System/Filesystems/XFS.so"
-            module="$RUNNER_TEMP/$profile/System/Filesystems/XFS.so"
+            bash tests/superblock-media.sh "$RUNNER_TEMP/test-xfs" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/XFS 5.so"
+            module="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/XFS 5.so"
             bash tests/namespace-media.sh "$RUNNER_TEMP/read-xfs" "$module"
             cp -- "$module" "$RUNNER_TEMP/$profile.elf"
             for binary in "$module" "$RUNNER_TEMP/$profile.elf"; do
@@ -133,7 +133,7 @@ jobs:
           cc -O2 -std=c11 -Wall -Wextra -Werror -Ilifecycle-headers/include tests/test_lifecycle.c -ldl -o "$RUNNER_TEMP/file-lifecycle"
           for profile in portable native-root; do
             for sector in 512 4096; do
-              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/XFS.so" xfs "$sector"
+              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/XFS 5.so" xfs "$sector"
             done
           done
       - uses: actions/upload-artifact@v4

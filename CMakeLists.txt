@@ -154,7 +154,6 @@ if(BUILD_TESTING)
    OpenSSL::Crypto Threads::Threads)
  add_test(NAME xfs-metadata COMMAND xfs-metadata-test)
 endif()
-install(TARGETS xfs-driver LIBRARY DESTINATION /System/Filesystems)
+install(FILES "$<TARGET_FILE:xfs-driver>" DESTINATION /System/Libraries/Filesystems RENAME "XFS 5.so")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/XFS.pdf"
-  DESTINATION /System/Resources/Documentation
-  RENAME Filesystem-XFS.pdf)
+  DESTINATION /System/Resources/Manuals/Filesystems RENAME "XFS 5.pdf")
